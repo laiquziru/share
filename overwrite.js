@@ -21,6 +21,10 @@
  *    ts.net 与 100.64.0.0/10 规则置于最前；+.ts.net 的 DNS 策略也置于最前。
  *    已移除公开仓库中硬编码的个人 Tailnet hosts，请按需在本地私有配置中填写 TAILSCALE.hosts。
  * 10. 日志固定 warning；Tailscale 需要重新登录时，临时改成 info 才能在日志里看到登录链接。
+ * 11. 本机回环（见下方 LOOPBACK 开关）：TUN 层把发往 10.7.0.1 的 TCP 包源目地址对调后写回隧道，
+ *     让手机上 SideStore / StikDebug 以为自己正跟 USB 连接的电脑通信，等价于 LocalDevVPN / StosVPN，
+ *     因此不必再装 LocalDevVPN、也不会和 Clash 抢 iOS 唯一的 VPN 槽位。
+ *     要求 mihomo 内核 >= v1.19.11；仅 TCP（SideStore 走 TCP 49152，够用）。
  */
 
 // Tailscale 开关：目前只有手机加载本脚本。其他已装原生 Tailscale 的设备
@@ -33,6 +37,12 @@ const TAILSCALE = {
   // hosts: { "node.tailxxxx.ts.net": "100.x.y.z" }
   hosts: {}
 };
+
+// 本机回环开关：把 SideStore / StikDebug 需要的 10.7.0.1 在 TUN 层反射回本机。
+// 不需要此功能（或内核低于 v1.19.11）时改为 false。
+// SideStore 侧仍需：Settings → Connection Config → 关闭 Use Local VPN，
+// Device IP 填 10.7.0.1 → Confirm → 彻底杀掉重开，否则不生效。
+const LOOPBACK = { enabled: true, address: "10.7.0.1" };
 
 // 策略默认值与测速参数（适配中国境内出差场景；出境漫游时可按需改回 "DIRECT"）：
 // - telegramDefault: 「📱 Telegram」首次默认出口 ("PROXY" 或 "DIRECT")
@@ -555,6 +565,32 @@ function main(config) {
         "DOMAIN-SUFFIX,ts.net," + tailnetGroup,
         "IP-CIDR,100.64.0.0/10," + tailnetGroup + ",no-resolve"
       );
+    }
+
+    // ------------------------------------------------------------
+    // 6. 本机回环 (等价 LocalDevVPN / StosVPN，避免 iOS 只能开一个 VPN)
+    // ------------------------------------------------------------
+    if (LOOPBACK.enabled) {
+      // 只合并 loopback-address，stack / dns-hijack / route 等仍由 Clash Mi 自身配置决定。
+      const tun = Object.assign({}, fixed.tun, {
+        "loopback-address": [LOOPBACK.address]
+      });
+      // TUN 若收窄了路由范围，10.7.0.1 需显式放行，否则包进不了隧道，回环不会生效。
+      if (Array.isArray(tun["route-address"]) && tun["route-address"].length) {
+        tun["route-address"] = [...new Set(tun["route-address"].concat([LOOPBACK.address + "/32"]))];
+      }
+      if (Array.isArray(tun["route-exclude-address"])) {
+        const excluded = tun["route-exclude-address"].filter(entry =>
+          !entry.includes("10.0.0.0/8")
+        );
+        if (excluded.length !== tun["route-exclude-address"].length) {
+          console.error("Runestone: tun.route-exclude-address 含 10.0.0.0/8，已移除以免回环失效");
+          tun["route-exclude-address"] = excluded;
+        }
+      }
+      fixed.tun = tun;
+      // 兜底：回环在规则之前生效，正常不会命中；命中即说明 TUN 未开启。
+      fixed.rules.unshift("IP-CIDR," + LOOPBACK.address + "/32,DIRECT,no-resolve");
     }
 
     // 去重仅保留每条规则首次出现的位置
