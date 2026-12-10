@@ -36,7 +36,9 @@
  *  [T1] Tailnet IP 段可配置 (TAILSCALE.cidrs)，可收窄到自己设备，避免误伤 CGNAT/酒店网关。
  *  [T2] TAILNET 组增加 DIRECT 备选，遇到网关在 100.x 的网络可手动应急。
  *  [T3] TUN 若收窄路由或排除了 100.64.0.0/10，自动修正，保证直接访问 100.x 能进隧道。
- *  更正：geosite:private 并不包含 ts.net（已核对 v2fly 源数据），ts.net 走 fake-ip + 规则分流。
+ *  [T4] 新增 TAILSCALE.loginMode：需要重新登录时设为 true，日志临时升为 info 以显示登录链接。
+ *  说明：MetaCubeX 的 geosite:private 包含 +.ts.net，因此 ts.net 跳过 fake-ip 拿真实 IP，
+ *        必须依赖置顶的 "+.ts.net" → tailscale:// 策略解析，不可删除。
  */
 // Tailscale 开关：目前只有手机加载本脚本。其他已装原生 Tailscale 的设备
 // 若要复用本脚本，请把 enabled 改为 false，避免重复注册设备、抢占 100.64.0.0/10。
@@ -47,6 +49,9 @@ const TAILSCALE = {
   // 若需固定个别 Tailnet 主机解析，请仅在本地私有副本中填写，例如：
   // hosts: { "node.tailxxxx.ts.net": "100.x.y.z" }
   hosts: {},
+  // [T4] 需要重新登录时设为 true：日志升为 info，访问 Tailnet 后日志里会出现登录链接。
+  // 登录成功后改回 false（info 会记录每条连接，iOS 上更费电）。
+  loginMode: true,
   // [T1] 走 Tailnet 的 IP 段。所有设备已在 Tailscale 后台统一改到 100.88.66.0/24，
   // 并在策略文件 nodeAttrs 中设置 ipPool，让新设备也落在该段；
   // 100.100.100.100 为 MagicDNS (Quad100) 地址，需单独保留。
@@ -201,7 +206,8 @@ function main(config) {
       fixed["unified-delay"] = true;
     }
     // info 会记录每条连接，iOS 上更费电；排查问题时再临时改为 info。
-    fixed["log-level"] = "warning";
+    // [T4] Tailscale 登录链接是 info 级别日志，loginMode 打开时临时升级，登录完记得改回 false。
+    fixed["log-level"] = (TAILSCALE.enabled && TAILSCALE.loginMode) ? "info" : "warning";
     fixed.proxies = currentProxies;
     fixed["proxy-groups"] = [];
     fixed["rule-providers"] = buildCustomRuleProviders();
@@ -588,9 +594,9 @@ function main(config) {
       if (TAILSCALE.hosts && Object.keys(TAILSCALE.hosts).length > 0) {
         fixed.hosts = Object.assign({}, fixed.hosts, TAILSCALE.hosts);
       }
-      // ts.net 不在 geosite:private 里，会拿到 fake-ip（198.18.x 一定进 TUN），
-      // 再由 DOMAIN-SUFFIX 规则交给 Tailscale 出站，用 MagicDNS 在远端解析。
-      // 这条策略只在需要真实 IP 时生效；必须置顶，排在 geosite:private 之前。
+      // geosite:private 包含 +.ts.net：fake-ip-filter 已通过它让 ts.net 跳过 fake-ip，
+      // 解析真实 IP 时走这里的 MagicDNS；geosite:private 的 system 策略排在前面，
+      // 所以这条必须置顶，否则 ts.net 会被系统 DNS 解析失败。
       fixed.dns["nameserver-policy"] = Object.assign(
         { "+.ts.net": ["tailscale://" + tailnetNode] },
         fixed.dns["nameserver-policy"]
