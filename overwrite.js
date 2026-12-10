@@ -44,7 +44,7 @@
 // 若要复用本脚本，请把 enabled 改为 false，避免重复注册设备、抢占 100.64.0.0/10。
 // 首次使用在日志中打开登录链接即可，不要把 auth-key 或个人 Tailnet 域名/IP 写进公开仓库。
 const TAILSCALE = {
-  enabled: true,
+  enabled: false,
   hostname: "roam",
   // 若需固定个别 Tailnet 主机解析，请仅在本地私有副本中填写，例如：
   // hosts: { "node.tailxxxx.ts.net": "100.x.y.z" }
