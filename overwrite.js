@@ -36,6 +36,8 @@
  *  [T1] Tailnet IP 段可配置 (TAILSCALE.cidrs)，可收窄到自己设备，避免误伤 CGNAT/酒店网关。
  *  [T2] TAILNET 组增加 DIRECT 备选，遇到网关在 100.x 的网络可手动应急。
  *  [T3] TUN 若收窄路由或排除了 100.64.0.0/10，自动修正，保证直接访问 100.x 能进隧道。
+ *  [A1] AI_EXTRA_DOMAINS：geosite 未收录的 Google AI 域名 (ai.dev/idx.dev/cloudworkstations.dev)
+ *       从 proxy.list 的 PROXY 改走「🤖 AI」组。
  *  [T4] 新增 TAILSCALE.loginMode：需要重新登录时设为 true，日志临时升为 info 以显示登录链接。
  *  说明：MetaCubeX 的 geosite:private 包含 +.ts.net，因此 ts.net 跳过 fake-ip 拿真实 IP，
  *        必须依赖置顶的 "+.ts.net" → tailscale:// 策略解析，不可删除。
@@ -51,7 +53,7 @@ const TAILSCALE = {
   hosts: {},
   // [T4] 需要重新登录时设为 true：日志升为 info，访问 Tailnet 后日志里会出现登录链接。
   // 登录成功后改回 false（info 会记录每条连接，iOS 上更费电）。
-  loginMode: true,
+  loginMode: false,
   // [T1] 走 Tailnet 的 IP 段。所有设备已在 Tailscale 后台统一改到 100.88.66.0/24，
   // 并在策略文件 nodeAttrs 中设置 ipPool，让新设备也落在该段；
   // 100.100.100.100 为 MagicDNS (Quad100) 地址，需单独保留。
@@ -80,6 +82,15 @@ const TRAFFIC_OPTIONS = {
 // - directFixes: proxy.list 中会浪费代理流量或干扰联网探测的域名，改回直连
 // - rejectTrackers: true 时把规则集中绕过广告拦截的追踪/广告域名重新 REJECT
 //   （默认 false：若某个 App 依赖它们才正常工作，保持原样更安全）
+// [A1] 补充进「🤖 AI」组的域名（插在 RULE-SET,proxy 之前）。
+// proxy.list 中的 OpenAI / Claude / Gemini / Grok / Copilot / HuggingFace 等已由
+// GEOSITE,category-ai-!cn 覆盖（已逐条核对）；以下是 geosite 未收录、但有地区限制的 Google AI 服务。
+// 第三方中转/API 代理站（anyrouter、cliproxy 等）不受地区限制，保留在 PROXY。
+const AI_EXTRA_DOMAINS = [
+  "ai.dev",                 // Google AI Studio 短域名
+  "idx.dev",                // Project IDX / Firebase Studio
+  "cloudworkstations.dev"   // Firebase Studio 工作区
+];
 const LIST_OVERRIDES = {
   directFixes: true,
   rejectTrackers: false
@@ -237,6 +248,7 @@ function main(config) {
       "+.captive.apple.com": ["system"],
       "rule-set:direct": domesticDns.slice(),
       ["geosite:" + aiGeosite]: aiRemoteDns.slice(),
+      ...Object.fromEntries(AI_EXTRA_DOMAINS.map(d => ["+." + d, aiRemoteDns.slice()])),
       "geosite:telegram": POLICY_DEFAULTS.telegramDnsViaProxy ? remoteDns.slice() : domesticDns.slice(),
       "rule-set:proxy": remoteDns.slice()
     };
@@ -542,6 +554,7 @@ function main(config) {
       "RULE-SET,direct,DIRECT",
       // 3. [F1] 国外 AI 与 Telegram 必须在 proxy.list 之前，否则会被 PROXY 抢先命中
       "GEOSITE," + aiGeosite + ",🤖 AI",
+      ...AI_EXTRA_DOMAINS.map(d => "DOMAIN-SUFFIX," + d + ",🤖 AI"),
       "GEOSITE,telegram," + telegramGroupName,
       "GEOIP,telegram," + telegramGroupName + ",no-resolve",
       // 4. 规则集覆盖 + 自定义代理规则集
