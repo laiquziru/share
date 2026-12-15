@@ -48,9 +48,11 @@
 const TAILSCALE = {
   enabled: true,
   hostname: "roam",
-  // 若需固定个别 Tailnet 主机解析，请仅在本地私有副本中填写，例如：
-  // hosts: { "node.tailxxxx.ts.net": "100.x.y.z" }
-  hosts: {},
+  // 本地私有配置：固定此服务器的域名解析，避免依赖首次 MagicDNS 查询。
+  // 服务器的 Tailscale IP 变化后，请同步更新。含个人域名/IP，请勿上传公开仓库。
+  hosts: {
+    "c3.tailc8b5aa.ts.net": "100.88.66.44"
+  },
   // [T4] 需要重新登录时设为 true：日志升为 info，访问 Tailnet 后日志里会出现登录链接。
   // 登录成功后改回 false（info 会记录每条连接，iOS 上更费电）。
   loginMode: false,
