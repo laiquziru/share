@@ -130,7 +130,7 @@ function buildCustomRuleProviders() {
     proxy: buildProvider("proxy.list", "./ruleset/proxy.list")
   };
 }
-// [F6] IPv4 CIDR 工具：判断某个 CIDR 是否覆盖给定地址
+// IPv4 CIDR 工具：只从排除路由中扣除必须进入 TUN 的目标地址
 function ipv4ToInt(ip) {
   const parts = String(ip).split(".");
   if (parts.length !== 4) return null;
@@ -143,42 +143,64 @@ function ipv4ToInt(ip) {
   }
   return n;
 }
-function cidrContainsIPv4(cidr, ip) {
-  if (typeof cidr !== "string") return false;
-  const [base, bitsRaw] = cidr.trim().split("/");
-  const baseInt = ipv4ToInt(base);
-  const ipInt = ipv4ToInt(ip);
-  if (baseInt === null || ipInt === null) return false; // IPv6 / 非法写法不处理
-  const bits = bitsRaw === undefined ? 32 : Number(bitsRaw);
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
-  if (bits === 0) return true;
+function intToIPv4(n) {
+  return [24, 16, 8, 0].map(shift => Math.floor(n / Math.pow(2, shift)) % 256).join(".");
+}
+function parseIPv4Cidr(cidr) {
+  if (typeof cidr !== "string") return null;
+  const parts = cidr.trim().split("/");
+  if (parts.length > 2) return null;
+  const ip = ipv4ToInt(parts[0]);
+  const bits = parts.length === 1 ? 32 : Number(parts[1]);
+  if (ip === null || !Number.isInteger(bits) || bits < 0 || bits > 32) return null;
   const size = Math.pow(2, 32 - bits);
-  return Math.floor(baseInt / size) === Math.floor(ipInt / size);
+  const start = Math.floor(ip / size) * size;
+  return { start, end: start + size - 1, bits };
 }
-// 两个 IPv4 CIDR 是否有重叠（一方包含另一方的网络地址即重叠）
+function cidrContainsIPv4(cidr, ip) {
+  const network = parseIPv4Cidr(cidr);
+  const target = ipv4ToInt(ip);
+  return network !== null && target !== null && target >= network.start && target <= network.end;
+}
 function cidrOverlapIPv4(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const netA = a.trim().split("/")[0];
-  const netB = b.trim().split("/")[0];
-  return cidrContainsIPv4(a, netB) || cidrContainsIPv4(b, netA);
+  const networkA = parseIPv4Cidr(a);
+  const networkB = parseIPv4Cidr(b);
+  return networkA !== null && networkB !== null && networkA.start <= networkB.end && networkB.start <= networkA.end;
 }
-// 确保目标网段能进入 TUN：route-address 收窄时补上，route-exclude-address 覆盖时移除
+// 递归切分网段，保留排除目标范围以外的 IPv4 地址
+function subtractIPv4Cidr(baseCidr, excludedCidr) {
+  const base = parseIPv4Cidr(baseCidr);
+  const excluded = parseIPv4Cidr(excludedCidr);
+  if (!base || !excluded || base.start > excluded.end || excluded.start > base.end) return [baseCidr];
+  if (excluded.start <= base.start && excluded.end >= base.end) return [];
+  if (base.bits >= 32) return [];
+  const childBits = base.bits + 1;
+  const childSize = Math.pow(2, 32 - childBits);
+  const left = intToIPv4(base.start) + "/" + childBits;
+  const right = intToIPv4(base.start + childSize) + "/" + childBits;
+  return subtractIPv4Cidr(left, excludedCidr).concat(subtractIPv4Cidr(right, excludedCidr));
+}
+// 确保目标网段进入 TUN，同时保留排除路由中未重叠的地址
 function ensureTunRoutes(tun, cidrs, label) {
   if (Array.isArray(tun["route-address"]) && tun["route-address"].length) {
     tun["route-address"] = [...new Set(tun["route-address"].concat(cidrs))];
   }
   if (Array.isArray(tun["route-exclude-address"])) {
-    const removed = [];
-    tun["route-exclude-address"] = tun["route-exclude-address"].filter(entry => {
-      if (cidrs.some(c => cidrOverlapIPv4(entry, c))) {
-        removed.push(entry);
-        return false;
+    const original = tun["route-exclude-address"].slice();
+    const updated = [];
+    let changed = false;
+    for (const entry of original) {
+      let fragments = [entry];
+      for (const cidr of cidrs) {
+        fragments = fragments.flatMap(fragment => subtractIPv4Cidr(fragment, cidr));
       }
-      return true;
-    });
-    if (removed.length) {
-      console.error("Runestone: tun.route-exclude-address 中 " + removed.join(", ") +
-        " 与 " + label + " 重叠，已移除以免流量进不了隧道");
+      if (fragments.length !== 1 || fragments[0] !== entry) changed = true;
+      updated.push(...fragments);
+    }
+    tun["route-exclude-address"] = [...new Set(updated)];
+    if (changed) {
+      console.error("Runestone: tun.route-exclude-address 中与 " + label +
+        " 重叠的地址范围已拆分，仅将目标范围导入 TUN");
     }
   }
   return tun;
@@ -207,10 +229,8 @@ function main(config) {
     const fixed = Object.assign({}, config);
     fixed.mode = "rule";
     fixed["geodata-mode"] = true;
-    // [F4] 仅在订阅未提供时补充 geodata 镜像
-    if (!fixed["geox-url"]) {
-      fixed["geox-url"] = Object.assign({}, GEOX_URL);
-    }
+    // [F4] 补齐订阅未提供的 geodata 镜像字段，同时保留已有自定义值
+    fixed["geox-url"] = Object.assign({}, GEOX_URL, config["geox-url"]);
     fixed.profile = Object.assign({}, config.profile, {
       "store-selected": true,
       "store-fake-ip": true
